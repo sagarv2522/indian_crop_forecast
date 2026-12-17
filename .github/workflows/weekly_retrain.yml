@@ -15,24 +15,23 @@ jobs:
       AZURE_BLOB_BASE_URL: ${{ secrets.AZURE_BLOB_BASE_URL }}
       AZURE_SAS_TOKEN: ${{ secrets.AZURE_SAS_TOKEN }}
       AZURE_STORAGE_CONNECTION_STRING: ${{ secrets.AZURE_STORAGE_CONNECTION_STRING }}
-      AZURE_YEAR_START: ${{ secrets.AZURE_YEAR_START || '2021' }}
-      AZURE_YEAR_END: ${{ secrets.AZURE_YEAR_END || '2026' }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
 
       - name: Set up Python
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v7
         with:
           python-version: "3.11"
+          cache: "pip"
 
       - name: Install dependencies
         run: pip install -r requirements.txt
 
-      - name: Download latest data
-        run: python -m src.data.download_data
+      - name: Download latest mandi records (14-day incremental)
+        run: python -m src.data.download_data --incremental-days 14 --allow-fetch-failure
 
-      - name: Convert JSON to Parquet
-        run: python -m src.data.json_to_parquet --resume
+      - name: Sync Azure 10-year window and daily state summary
+        run: python -m src.data.sync_azure_window
 
-      - name: Retrain models
+      - name: Retrain models and overwrite crops-models/latest/
         run: python -m src.mlops.retrain_pipeline --crop Tomato --state "Tamil Nadu"

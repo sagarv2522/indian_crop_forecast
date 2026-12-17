@@ -52,10 +52,10 @@ st.caption("DuckDB-backed dashboard for ARIMA, XGBoost, LSTM, and ensemble forec
 db = DuckDBClient()
 col1, col2, col3 = st.columns(3)
 with col1:
-    crops = sorted(db.query("SELECT DISTINCT commodity AS crop FROM prices ORDER BY crop")["crop"].tolist())
+    crops = sorted(db.distinct_crops())
     crop = st.selectbox("Crop Selection", crops, index=crops.index("Tomato") if "Tomato" in crops else 0)
 with col2:
-    states = sorted(db.query("SELECT DISTINCT state FROM prices ORDER BY state")["state"].tolist())
+    states = sorted(db.distinct_states())
     state = st.selectbox("State Selection", states, index=states.index("Tamil Nadu") if "Tamil Nadu" in states else 0)
 with col3:
     model_name = st.selectbox("Model Selection", ["arima", "xgb", "lstm", "ensemble"], index=0, help="Hover for model guidance")

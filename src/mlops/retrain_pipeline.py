@@ -4,8 +4,12 @@ from __future__ import annotations
 
 import argparse
 import logging
+import os
+from pathlib import Path
 
 import pandas as pd
+from azure.storage.blob import BlobServiceClient
+from dotenv import load_dotenv
 
 from src.models.arima_model import ARIMAForecaster
 from src.models.ensemble_forecaster import EnsemblePriceForecaster
@@ -15,13 +19,44 @@ from src.mlops.drift import window_drift_report
 from src.mlops.prediction_store import PredictionStore
 from src.utils.duckdb_client import DuckDBClient
 
+load_dotenv()
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
+logging.getLogger("azure").setLevel(logging.WARNING)
 logger = logging.getLogger(__name__)
+
+MODELS_CONTAINER = "crops-models"
+MODELS_PREFIX = "latest"
+
+
+def upload_models_to_azure(artifacts: dict[str, str]) -> dict[str, str]:
+    """Upload retrained model artifacts to `crops-models/latest/...` overwriting in place."""
+    conn_str = os.getenv("AZURE_STORAGE_CONNECTION_STRING", "").strip()
+    if not conn_str:
+        logger.info("AZURE_STORAGE_CONNECTION_STRING not set — skipping Azure model upload.")
+        return {}
+
+    service = BlobServiceClient.from_connection_string(conn_str)
+    container = service.get_container_client(MODELS_CONTAINER)
+    if not container.exists():
+        container.create_container()
+
+    uploaded: dict[str, str] = {}
+    for model_name, local_path in artifacts.items():
+        src = Path(local_path)
+        if not src.exists():
+            continue
+        blob_name = f"{MODELS_PREFIX}/{src.name}"
+        size_mb = src.stat().st_size / 1_048_576
+        logger.info("Uploading %s (%.2f MB) -> %s/%s (overwrite=True)", src.name, size_mb, MODELS_CONTAINER, blob_name)
+        with open(src, "rb") as data:
+            container.upload_blob(name=blob_name, data=data, overwrite=True)
+        uploaded[model_name] = f"{MODELS_CONTAINER}/{blob_name}"
+    return uploaded
 
 
 def train_models(series: pd.Series, crop: str, state: str, forecast_days: int = 30) -> dict:
-    """Train ARIMA, XGBoost, and LSTM models on one crop-state series."""
+    """Train ARIMA, XGBoost, LSTM, and Ensemble models on one crop-state series."""
 
     artifacts = {}
     metrics = {}
@@ -62,7 +97,7 @@ def train_models(series: pd.Series, crop: str, state: str, forecast_days: int = 
     return {"artifacts": artifacts, "metrics": metrics, "weights": ensemble.weights}
 
 
-def run_pipeline(crop: str, state: str, freq: str = "D") -> dict:
+def run_pipeline(crop: str, state: str, freq: str = "D", upload_azure: bool = True) -> dict:
     """End-to-end retrain flow for a single crop-state pair."""
 
     db = DuckDBClient()
@@ -74,12 +109,17 @@ def run_pipeline(crop: str, state: str, freq: str = "D") -> dict:
         drift = {"error": str(exc)}
     training = train_models(series, crop, state)
 
+    uploaded = {}
+    if upload_azure:
+        uploaded = upload_models_to_azure(training["artifacts"])
+
     return {
         "crop": crop,
         "state": state,
         "series_points": len(series),
         "drift": drift,
         "training": training,
+        "uploaded_blobs": uploaded,
     }
 
 
@@ -88,9 +128,10 @@ def main() -> None:
     parser.add_argument("--crop", default="Tomato")
     parser.add_argument("--state", default="Tamil Nadu")
     parser.add_argument("--freq", default="D")
+    parser.add_argument("--no-upload", action="store_true", help="Skip uploading retrained artifacts to Azure")
     args = parser.parse_args()
 
-    result = run_pipeline(args.crop, args.state, args.freq)
+    result = run_pipeline(args.crop, args.state, args.freq, upload_azure=not args.no_upload)
     logger.info("Retrain completed: %s", result)
 
 
